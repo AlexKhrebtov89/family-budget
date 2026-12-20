@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Мой семейный бюджет</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: var(--tg-theme-bg-color, #111318);
+      --card: var(--tg-theme-secondary-bg-color, #1c2029);
+      --text: var(--tg-theme-text-color, #f3f5f8);
+      --hint: var(--tg-theme-hint-color, #9aa3b2);
+      --accent: var(--tg-theme-button-color, #2ea6ff);
+      --accent-text: var(--tg-theme-button-text-color, #ffffff);
+      --ok: #22c55e;
+      --bad: #ef4444;
+      --border: rgba(255, 255, 255, 0.08);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    .balance { font-size: 28px; font-weight: 700; margin: 4px 0 10px; }
+    .muted { color: var(--hint); font-size: 13px; }
+    .row { display: flex; gap: 8px; }
+    input, select, button {
+      width: 100%;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      padding: 11px 12px;
+      font-size: 15px;
+      background: var(--bg);
+      color: var(--text);
+    }
+    button {
+      background: var(--accent);
+      color: var(--accent-text);
+      border: none;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .grid { display: grid; gap: 8px; }
+    .item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .item:last-child { border-bottom: none; }
+    .plus { color: var(--ok); font-weight: 700; }
+    .minus { color: var(--bad); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="muted" id="userLabel">Семейный кошелёк</div>
+    <div class="balance" id="balance">0,00 €</div>
+    <div class="muted" id="summary">Доходы: 0,00 € · Расходы: 0,00 €</div>
+  </div>
+
+  <form class="card grid" id="txForm">
+    <div class="row">
+      <select id="type">
+        <option value="expense">Расход</option>
+        <option value="income">Доход</option>
+      </select>
+      <select id="wallet">
+        <option value="Основная карта">Основная карта</option>
+        <option value="Наличные">Наличные</option>
+        <option value="Накопления">Накопления</option>
+      </select>
+    </div>
+    <div class="row">
+      <input id="amount" type="number" step="0.01" min="0.01" placeholder="Сумма, €" required />
+      <select id="category">
+        <option value="Продукты">Продукты</option>
+        <option value="Дом и коммуналка">Дом и коммуналка</option>
+        <option value="Авто / Транспорт">Авто / Транспорт</option>
+        <option value="Дети и школа">Дети и школа</option>
+        <option value="Здоровье">Здоровье</option>
+        <option value="Развлечения">Развлечения</option>
+        <option value="Зарплата">Зарплата</option>
+        <option value="Прочее">Прочее</option>
+      </select>
+    </div>
+    <input id="note" type="text" placeholder="Комментарий (например, Albert Heijn)" />
+    <button type="submit">Добавить запись</button>
+  </form>
+
+  <div class="card">
+    <div class="row" style="margin-bottom: 8px;">
+      <select id="filter">
+        <option value="all">Все операции</option>
+        <option value="expense">Только расходы</option>
+        <option value="income">Только доходы</option>
+      </select>
+    </div>
+    <div id="list" class="muted">Пока записей нет</div>
+  </div>
+
+  <script>
+    const tg = window.Telegram?.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      const u = tg.initDataUnsafe?.user;
+      if (u?.first_name) {
+        document.getElementById("userLabel").textContent = `Пользователь: ${u.first_name}`;
+      }
+    }
+
+    const STORAGE_KEY = "iak_family_budget_v1";
+    let items = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+
+    const fmt = (n) =>
+      new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(n);
+
+    function render() {
+      const filter = document.getElementById("filter").value;
+      const income = items.filter(i => i.type === "income").reduce((s, i) => s + i.amount, 0);
+      const expense = items.filter(i => i.type === "expense").reduce((s, i) => s + i.amount, 0);
+      document.getElementById("balance").textContent = fmt(income - expense);
+      document.getElementById("summary").textContent = `Доходы: ${fmt(income)} · Расходы: ${fmt(expense)}`;
+
+      const filtered = items.filter(i => filter === "all" || i.type === filter);
+      const list = document.getElementById("list");
+      if (!filtered.length) {
+        list.innerHTML = '<div class="muted">Записей по фильтру нет</div>';
+        return;
+      }
+      list.innerHTML = filtered.map(i => `
+        <div class="item">
+          <div>
+            <div><strong>${i.category}</strong> · <span class="muted">${i.wallet}</span></div>
+            <div class="muted">${i.note || ""} ${i.author ? "· " + i.author : ""}</div>
+          </div>
+          <div class="${i.type === "income" ? "plus" : "minus"}">
+            ${i.type === "income" ? "+" : "-"}${fmt(i.amount)}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    document.getElementById("txForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const amount = parseFloat(document.getElementById("amount").value);
+      if (!amount || amount <= 0) return;
+      const author = tg?.initDataUnsafe?.user?.first_name || "";
+      items.unshift({
+        id: Date.now(),
+        type: document.getElementById("type").value,
+        wallet: document.getElementById("wallet").value,
+        category: document.getElementById("category").value,
+        note: document.getElementById("note").value.trim(),
+        amount,
+        author
+      });
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+      e.target.reset();
+      render();
+      tg?.HapticFeedback?.notificationOccurred("success");
+    });
+
+    document.getElementById("filter").addEventListener("change", render);
+    render();
+  </script>
+</body>
+</html>
