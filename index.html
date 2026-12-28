@@ -51,22 +51,52 @@
       font-weight: 600;
       cursor: pointer;
     }
+    button.secondary {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+      width: auto;
+      padding: 8px 12px;
+      font-size: 13px;
+    }
+    button.del {
+      background: transparent;
+      color: var(--hint);
+      width: auto;
+      padding: 4px 8px;
+      font-size: 14px;
+    }
     .grid { display: grid; gap: 8px; }
     .item {
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 10px;
       padding: 10px 0;
       border-bottom: 1px solid var(--border);
     }
     .item:last-child { border-bottom: none; }
+    .right { display: flex; align-items: center; gap: 6px; }
     .plus { color: var(--ok); font-weight: 700; }
     .minus { color: var(--bad); font-weight: 700; }
+    .top-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   </style>
 </head>
 <body>
+  <div class="card grid">
+    <div class="top-bar">
+      <div class="muted" id="userLabel">Семейный кошелёк</div>
+      <button type="button" class="secondary" id="syncBtn">Обновить</button>
+    </div>
+    <div class="row">
+      <input id="familyCode" type="password" placeholder="Семейный код (одинаковый у обоих)" />
+      <button type="button" class="secondary" id="saveCodeBtn">Сохранить</button>
+    </div>
+    <div class="muted" id="syncStatus">Облако не настроено — локальный режим</div>
+  </div>
+
   <div class="card">
-    <div class="muted" id="userLabel">Семейный кошелёк</div>
+    <div class="muted">Общий баланс</div>
     <div class="balance" id="balance">0,00 €</div>
     <div class="muted" id="summary">Доходы: 0,00 € · Расходы: 0,00 €</div>
   </div>
@@ -112,6 +142,10 @@
   </div>
 
   <script>
+    // ВСТАВЬТЕ СВОИ ДАННЫЕ ИЗ SUPABASE:
+    const SUPABASE_URL = "https://hysdgfxaxefnahbzrupi.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_6smyFcVkDc_nTdLPpP5KaA_xwvbnFef";
+
     const tg = window.Telegram?.WebApp;
     if (tg) {
       tg.ready();
@@ -122,16 +156,74 @@
       }
     }
 
-    const STORAGE_KEY = "iak_family_budget_v1";
-    let items = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    const CACHE_KEY = "iak_family_budget_cache_v2";
+    const CODE_KEY = "iak_family_code_v2";
+
+    let items = JSON.parse(localStorage.getItem(CACHE_KEY) || "[]");
+    let familyCode = localStorage.getItem(CODE_KEY) || "";
+    document.getElementById("familyCode").value = familyCode;
+
+    const cloudEnabled = () =>
+      SUPABASE_URL.startsWith("https://") &&
+      !SUPABASE_URL.includes("YOUR_PROJECT_ID") &&
+      SUPABASE_ANON_KEY &&
+      !SUPABASE_ANON_KEY.includes("YOUR_SUPABASE_ANON_KEY");
 
     const fmt = (n) =>
-      new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(n);
+      new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(Number(n) || 0);
+
+    const setStatus = (msg) => {
+      document.getElementById("syncStatus").textContent = msg;
+    };
+
+    async function sbFetch(path, options = {}) {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+        ...options,
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          "Content-Type": "application/json",
+          ...(options.headers || {})
+        }
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(text || `HTTP ${res.status}`);
+      }
+      if (res.status === 204) return null;
+      return res.json();
+    }
+
+    async function pullFromCloud() {
+      if (!cloudEnabled()) {
+        setStatus("Локальный режим: вставьте URL и anon key Supabase в код");
+        render();
+        return;
+      }
+      if (!familyCode.trim()) {
+        setStatus("Введите общий семейный код и нажмите «Сохранить»");
+        render();
+        return;
+      }
+      setStatus("Синхронизация...");
+      try {
+        const q = encodeURIComponent(familyCode.trim());
+        const rows = await sbFetch(
+          `transactions?family_code=eq.${q}&order=created_at.desc&limit=200`
+        );
+        items = rows.map(r => ({ ...r, amount: Number(r.amount) }));
+        localStorage.setItem(CACHE_KEY, JSON.stringify(items));
+        setStatus(`Синхронизировано · записей: ${items.length}`);
+      } catch (err) {
+        setStatus(`Ошибка облака (показан кэш): ${err.message}`);
+      }
+      render();
+    }
 
     function render() {
       const filter = document.getElementById("filter").value;
-      const income = items.filter(i => i.type === "income").reduce((s, i) => s + i.amount, 0);
-      const expense = items.filter(i => i.type === "expense").reduce((s, i) => s + i.amount, 0);
+      const income = items.filter(i => i.type === "income").reduce((s, i) => s + Number(i.amount), 0);
+      const expense = items.filter(i => i.type === "expense").reduce((s, i) => s + Number(i.amount), 0);
       document.getElementById("balance").textContent = fmt(income - expense);
       document.getElementById("summary").textContent = `Доходы: ${fmt(income)} · Расходы: ${fmt(expense)}`;
 
@@ -147,28 +239,75 @@
             <div><strong>${i.category}</strong> · <span class="muted">${i.wallet}</span></div>
             <div class="muted">${i.note || ""} ${i.author ? "· " + i.author : ""}</div>
           </div>
-          <div class="${i.type === "income" ? "plus" : "minus"}">
-            ${i.type === "income" ? "+" : "-"}${fmt(i.amount)}
+          <div class="right">
+            <span class="${i.type === "income" ? "plus" : "minus"}">
+              ${i.type === "income" ? "+" : "-"}${fmt(i.amount)}
+            </span>
+            <button type="button" class="del" title="Удалить" onclick="removeTx('${i.id}')">✕</button>
           </div>
         </div>
       `).join("");
     }
 
-    document.getElementById("txForm").addEventListener("submit", (e) => {
+    window.removeTx = async function(id) {
+      items = items.filter(i => String(i.id) !== String(id));
+      localStorage.setItem(CACHE_KEY, JSON.stringify(items));
+      render();
+      if (cloudEnabled() && familyCode.trim()) {
+        try {
+          await sbFetch(`transactions?id=eq.${encodeURIComponent(id)}`, { method: "DELETE" });
+          setStatus("Запись удалена в облаке");
+        } catch (err) {
+          setStatus(`Не удалось удалить в облаке: ${err.message}`);
+        }
+      }
+    };
+
+    document.getElementById("saveCodeBtn").addEventListener("click", () => {
+      familyCode = document.getElementById("familyCode").value.trim();
+      localStorage.setItem(CODE_KEY, familyCode);
+      pullFromCloud();
+    });
+
+    document.getElementById("syncBtn").addEventListener("click", pullFromCloud);
+
+    document.getElementById("txForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const amount = parseFloat(document.getElementById("amount").value);
       if (!amount || amount <= 0) return;
       const author = tg?.initDataUnsafe?.user?.first_name || "";
-      items.unshift({
-        id: Date.now(),
+      const payload = {
+        family_code: familyCode.trim() || "local",
         type: document.getElementById("type").value,
         wallet: document.getElementById("wallet").value,
         category: document.getElementById("category").value,
         note: document.getElementById("note").value.trim(),
         amount,
         author
-      });
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+      };
+
+      if (cloudEnabled() && familyCode.trim()) {
+        try {
+          setStatus("Сохранение в облако...");
+          const created = await sbFetch("transactions", {
+            method: "POST",
+            headers: { Prefer: "return=representation" },
+            body: JSON.stringify(payload)
+          });
+          const row = Array.isArray(created) ? created[0] : payload;
+          items.unshift({ ...row, id: row.id || Date.now(), amount: Number(row.amount) });
+          localStorage.setItem(CACHE_KEY, JSON.stringify(items));
+          setStatus("Сохранено в облаке");
+        } catch (err) {
+          setStatus(`Ошибка облака, сохранено локально: ${err.message}`);
+          items.unshift({ ...payload, id: Date.now() });
+          localStorage.setItem(CACHE_KEY, JSON.stringify(items));
+        }
+      } else {
+        items.unshift({ ...payload, id: Date.now() });
+        localStorage.setItem(CACHE_KEY, JSON.stringify(items));
+      }
+
       e.target.reset();
       render();
       tg?.HapticFeedback?.notificationOccurred("success");
@@ -176,6 +315,8 @@
 
     document.getElementById("filter").addEventListener("change", render);
     render();
+    pullFromCloud();
   </script>
 </body>
 </html>
+
